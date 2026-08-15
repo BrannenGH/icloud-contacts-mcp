@@ -1,0 +1,16 @@
+services:
+  icloud-contacts-mcp:
+    build:
+      context: .
+    container_name: icloud-contacts-mcp
+    restart: unless-stopped
+    ports:
+      - "${ICLOUD_CONTACTS_MCP_BIND_ADDR:-0.0.0.0}:${ICLOUD_CONTACTS_MCP_PORT:-5096}:8000"
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8000
+      MCP_TRANSPORT: streamable-http
+      MCP_SCRIPT_TIMEOUT_SECONDS: 90
+    env_file:
+      - path: ./icloud-contacts.env
+        required: false

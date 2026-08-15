@@ -1,0 +1,15 @@
+# Secrets / local env
+.env
+*.env
+!*.env.example
+.icloud-contacts-discovery.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# OS / editor cruft
+.DS_Store
