@@ -509,15 +509,49 @@ def merge_write_dict(base, updates):
     return merged
 
 
-def list_contacts(limit=None):
+# Fields always kept regardless of a `fields` filter, since callers need
+# them to identify/re-select a contact in a follow-up call.
+IDENTITY_FIELDS = {"found", "uid", "href", "etag", "displayName"}
+PHOTO_FIELDS = {"photoBase64", "photoType"}
+
+
+def project_contact(contact, fields=None, include_photos=False):
+    """Trim a full contact dict down to what the caller asked for.
+
+    Photos (embedded as base64 in the vCard, unlike Google's lightweight
+    photo URLs) are the single biggest contributor to iCloud response size,
+    so they're excluded by default even when `fields` isn't given; pass
+    include_photos=True or list "photoBase64"/"photoType" in `fields` to
+    get them back.
+    """
+    if not contact:
+        return contact
+    if fields is None:
+        keys = set(contact.keys())
+        if not include_photos:
+            keys -= PHOTO_FIELDS
+    else:
+        keys = IDENTITY_FIELDS | set(fields)
+        if include_photos:
+            keys |= PHOTO_FIELDS
+    return {key: value for key, value in contact.items() if key in keys}
+
+
+def fetch_all_contacts():
+    """Internal: every contact, full-fidelity, in one CardDAV round trip."""
     text, final_url = report_on_addressbook(LIST_ALL_REPORT_BODY)
-    contacts = parse_multistatus_vcards(text, final_url)
-    if limit:
-        contacts = contacts[:limit]
-    return {"count": len(contacts), "results": contacts}
+    return parse_multistatus_vcards(text, final_url)
 
 
-def search_contacts(query, limit=10):
+def list_contacts(limit=None, offset=0, fields=None, include_photos=False):
+    contacts = fetch_all_contacts()
+    total = len(contacts)
+    page = contacts[offset:offset + limit] if limit else contacts[offset:]
+    results = [project_contact(c, fields, include_photos) for c in page]
+    return {"total": total, "offset": offset, "count": len(results), "results": results}
+
+
+def search_contacts(query, limit=10, fields=None, include_photos=False):
     normalized_query = query.lower()
 
     def matches(contact):
@@ -526,12 +560,19 @@ def search_contacts(query, limit=10):
         haystacks += [p.get("value") for p in contact.get("phones") or []]
         return any(h and normalized_query in h.lower() for h in haystacks)
 
-    all_contacts = list_contacts()["results"]
-    results = [c for c in all_contacts if matches(c)][:limit]
+    # Match against full contacts (notes/emails/phones are needed regardless
+    # of what the caller wants back), then project only the results returned.
+    matched = [c for c in fetch_all_contacts() if matches(c)][:limit]
+    results = [project_contact(c, fields, include_photos) for c in matched]
     return {"query": query, "count": len(results), "results": results}
 
 
 def get_contact(uid=None, href=None):
+    """Internal full-fidelity fetch. Used directly by update/delete/photo
+    operations, which need every field to merge correctly on write — do not
+    add fields/include_photos filtering here; project at the call site
+    instead (see get_contact_view) so those internal callers are unaffected.
+    """
     if href:
         status, headers, text, _ = carddav_request("GET", href, raise_on_error=False)
         if status != 200:
@@ -545,7 +586,11 @@ def get_contact(uid=None, href=None):
     return matches[0] if matches else not_found(uid=uid)
 
 
-def bulk_get_contacts(uids=None, hrefs=None, continue_on_error=True):
+def get_contact_view(uid=None, href=None, fields=None, include_photos=False):
+    return project_contact(get_contact(uid=uid, href=href), fields, include_photos)
+
+
+def bulk_get_contacts(uids=None, hrefs=None, continue_on_error=True, fields=None, include_photos=False):
     selectors = [{"uid": u} for u in (uids or [])] + [{"href": h} for h in (hrefs or [])]
     if not selectors:
         raise ContactsError("Provide at least one uid or href in uids/hrefs.")
@@ -553,7 +598,11 @@ def bulk_get_contacts(uids=None, hrefs=None, continue_on_error=True):
     for selector in selectors:
         try:
             contact = get_contact(uid=selector.get("uid"), href=selector.get("href"))
-            results.append({"selector": selector, "succeeded": bool(contact.get("found")), "contact": contact})
+            results.append({
+                "selector": selector,
+                "succeeded": bool(contact.get("found")),
+                "contact": project_contact(contact, fields, include_photos),
+            })
         except Exception as error:
             results.append({"selector": selector, "succeeded": False, "error": str(error)})
         if not results[-1]["succeeded"] and not continue_on_error:
@@ -720,18 +769,27 @@ def main():
     get = sub.add_parser("get-contact", help="Get one contact by uid or href.")
     get.add_argument("--uid")
     get.add_argument("--href")
+    get.add_argument("--fields", type=json_value, help="JSON array of field names to include; omit for all except photos.")
+    get.add_argument("--include-photos", action=argparse.BooleanOptionalAction, default=False)
 
     bulk_get = sub.add_parser("bulk-get-contacts", help="Get multiple contacts in one call.")
     bulk_get.add_argument("--uids", type=json_value, default="[]")
     bulk_get.add_argument("--hrefs", type=json_value, default="[]")
     bulk_get.add_argument("--continue-on-error", action=argparse.BooleanOptionalAction, default=True)
+    bulk_get.add_argument("--fields", type=json_value, help="JSON array of field names to include; omit for all except photos.")
+    bulk_get.add_argument("--include-photos", action=argparse.BooleanOptionalAction, default=False)
 
     listc = sub.add_parser("list-contacts", help="List all contacts.")
     listc.add_argument("--limit", type=int)
+    listc.add_argument("--offset", type=int, default=0)
+    listc.add_argument("--fields", type=json_value, help="JSON array of field names to include; omit for all except photos.")
+    listc.add_argument("--include-photos", action=argparse.BooleanOptionalAction, default=False)
 
     search = sub.add_parser("search-contacts", help="Search contacts by name, email, phone, or notes.")
     search.add_argument("--query", required=True)
     search.add_argument("--limit", type=int, default=10)
+    search.add_argument("--fields", type=json_value, help="JSON array of field names to include; omit for all except photos.")
+    search.add_argument("--include-photos", action=argparse.BooleanOptionalAction, default=False)
 
     create = sub.add_parser("create-contact", help="Create a contact.")
     create.add_argument("--contact", required=True, type=json_value, help=CONTACT_JSON_HELP)
@@ -784,13 +842,13 @@ def main():
 
     try:
         if args.cmd == "get-contact":
-            result = get_contact(uid=args.uid, href=args.href)
+            result = get_contact_view(uid=args.uid, href=args.href, fields=args.fields, include_photos=args.include_photos)
         elif args.cmd == "bulk-get-contacts":
-            result = bulk_get_contacts(args.uids, args.hrefs, args.continue_on_error)
+            result = bulk_get_contacts(args.uids, args.hrefs, args.continue_on_error, args.fields, args.include_photos)
         elif args.cmd == "list-contacts":
-            result = list_contacts(args.limit)
+            result = list_contacts(args.limit, args.offset, args.fields, args.include_photos)
         elif args.cmd == "search-contacts":
-            result = search_contacts(args.query, args.limit)
+            result = search_contacts(args.query, args.limit, args.fields, args.include_photos)
         elif args.cmd == "create-contact":
             result = create_contact(args.contact)
         elif args.cmd == "bulk-create-contacts":

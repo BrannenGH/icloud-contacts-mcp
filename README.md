@@ -30,8 +30,8 @@ before pointing an MCP client at it.
 
 - `icloud_contacts_get_contact`: fetch one contact by `uid` or `href`.
 - `icloud_contacts_bulk_get_contacts`: fetch multiple contacts by `uid`/`href` in one call.
-- `icloud_contacts_list_contacts`: list every contact in one CardDAV round trip.
-- `icloud_contacts_search_contacts`: search by name, email, phone, or notes (client-side match over `list_contacts`).
+- `icloud_contacts_list_contacts`: list contacts in one CardDAV round trip, with `limit`/`offset` paging.
+- `icloud_contacts_search_contacts`: search by name, email, phone, or notes (client-side match over the full contact list).
 - `icloud_contacts_create_contact` / `icloud_contacts_bulk_create_contacts`: create contacts.
 - `icloud_contacts_update_contact` / `icloud_contacts_bulk_update_contacts`: update contacts; omitted fields keep their existing values.
 - `icloud_contacts_delete_contact` / `icloud_contacts_bulk_delete_contacts`: delete contacts.
@@ -58,6 +58,19 @@ Because CardDAV always replaces the whole vCard on write, `update_contact`
 fetches the current contact first and merges your fields into it — this is
 what makes "omitted fields keep their existing values" true despite there
 being no partial-update primitive at the protocol level.
+
+### Photos and field selection
+
+Every contact's photo is embedded as base64 directly in its vCard (unlike
+Google, which only ever returns a lightweight photo URL), so it's usually
+the single largest part of a contact record. `list_contacts`,
+`search_contacts`, `get_contact`, and `bulk_get_contacts` all exclude
+photos by default — pass `include_photos=true` to get them back. They also
+accept `fields` (e.g. `["displayName", "phones", "emails"]`) to return only
+specific fields; identifiers (`uid`, `href`, `etag`, `displayName`) are
+always included so a filtered result can still be used in a follow-up
+call. `list_contacts` also accepts `limit`/`offset` to page through a large
+address book instead of fetching everything at once.
 
 ## Notes and limitations
 

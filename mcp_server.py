@@ -72,12 +72,21 @@ def add_optional(args: list[str], flag: str, value: Any) -> None:
 def icloud_contacts_get_contact(
     uid: str | None = None,
     href: str | None = None,
+    fields: list[str] | None = None,
+    include_photos: bool = False,
     timeout_seconds: int | None = None,
 ) -> Any:
-    """Get one iCloud contact by uid or href. Provide exactly one."""
+    """Get one iCloud contact by uid or href. Provide exactly one.
+
+    fields/include_photos work like on icloud_contacts_list_contacts.
+    """
     args = ["get-contact"]
     add_optional(args, "--uid", uid)
     add_optional(args, "--href", href)
+    if fields is not None:
+        args.extend(["--fields", json.dumps(fields)])
+    if include_photos:
+        args.append("--include-photos")
     return run_helper(args, timeout_seconds)
 
 
@@ -86,20 +95,50 @@ def icloud_contacts_bulk_get_contacts(
     uids: list[str] | None = None,
     hrefs: list[str] | None = None,
     continue_on_error: bool = True,
+    fields: list[str] | None = None,
+    include_photos: bool = False,
     timeout_seconds: int | None = None,
 ) -> Any:
-    """Get multiple iCloud contacts by uid and/or href in one call."""
+    """Get multiple iCloud contacts by uid and/or href in one call.
+
+    fields/include_photos work like on icloud_contacts_list_contacts.
+    """
     args = ["bulk-get-contacts", "--uids", json.dumps(uids or []), "--hrefs", json.dumps(hrefs or [])]
     if not continue_on_error:
         args.append("--no-continue-on-error")
+    if fields is not None:
+        args.extend(["--fields", json.dumps(fields)])
+    if include_photos:
+        args.append("--include-photos")
     return run_helper(args, timeout_seconds)
 
 
 @mcp.tool()
-def icloud_contacts_list_contacts(limit: int | None = None, timeout_seconds: int | None = None) -> Any:
-    """List all contacts in the iCloud address book, in one CardDAV round trip."""
-    args = ["list-contacts"]
+def icloud_contacts_list_contacts(
+    limit: int | None = None,
+    offset: int = 0,
+    fields: list[str] | None = None,
+    include_photos: bool = False,
+    timeout_seconds: int | None = None,
+) -> Any:
+    """List contacts in the iCloud address book, in one CardDAV round trip.
+
+    Every field is returned by default EXCEPT photos, which are embedded as
+    base64 in iCloud's vCards (unlike Google's lightweight photo URLs) and
+    are typically the largest part of the response — pass
+    include_photos=True to get them back. Pass fields (e.g.
+    ["displayName", "phones", "emails"]) to return only specific fields
+    (identifiers like uid/href/etag are always kept); combine with
+    limit/offset to page through large address books. Responses over the
+    size threshold are automatically written to a file instead of being
+    returned inline — see the result for details when that happens.
+    """
+    args = ["list-contacts", "--offset", str(offset)]
     add_optional(args, "--limit", limit)
+    if fields is not None:
+        args.extend(["--fields", json.dumps(fields)])
+    if include_photos:
+        args.append("--include-photos")
     return run_helper(args, timeout_seconds)
 
 
@@ -107,10 +146,20 @@ def icloud_contacts_list_contacts(limit: int | None = None, timeout_seconds: int
 def icloud_contacts_search_contacts(
     query: str,
     limit: int = 10,
+    fields: list[str] | None = None,
+    include_photos: bool = False,
     timeout_seconds: int | None = None,
 ) -> Any:
-    """Search iCloud contacts by name, email, phone, or notes (client-side substring match)."""
-    return run_helper(["search-contacts", "--query", query, "--limit", str(limit)], timeout_seconds)
+    """Search iCloud contacts by name, email, phone, or notes (client-side substring match).
+
+    fields/include_photos work like on icloud_contacts_list_contacts.
+    """
+    args = ["search-contacts", "--query", query, "--limit", str(limit)]
+    if fields is not None:
+        args.extend(["--fields", json.dumps(fields)])
+    if include_photos:
+        args.append("--include-photos")
+    return run_helper(args, timeout_seconds)
 
 
 @mcp.tool()
